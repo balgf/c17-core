@@ -1,0 +1,169 @@
+use super::gas::ambient_pressure_bar;
+use super::planner::{BailoutGasVolumeEvent, BailoutGasVolumePlan, BailoutGasVolumeTotal};
+use super::runtime::RuntimeEvent;
+use super::settings::EnvironmentSettings;
+
+pub(super) fn calculate_bailout_gas_volume_plan(
+    rmv_liter_per_min: f64,
+    environment: &EnvironmentSettings,
+    events: &[RuntimeEvent],
+) -> BailoutGasVolumePlan {
+    let event_consumption = events
+        .iter()
+        .enumerate()
+        .filter_map(|(event_index, event)| {
+            let (gas_id, duration_min, average_ambient_pressure_bar) =
+                event_volume_inputs(event, environment)?;
+            let surface_volume_liter =
+                rmv_liter_per_min * average_ambient_pressure_bar * duration_min;
+
+            Some(BailoutGasVolumeEvent {
+                event_index,
+                event_kind: event.kind(),
+                gas_id: gas_id.to_string(),
+                duration_min,
+                average_ambient_pressure_bar,
+                surface_volume_liter,
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut gas_totals = Vec::<BailoutGasVolumeTotal>::new();
+
+    for event in &event_consumption {
+        if let Some(total) = gas_totals
+            .iter_mut()
+            .find(|total| total.gas_id == event.gas_id)
+        {
+            total.surface_volume_liter += event.surface_volume_liter;
+        } else {
+            gas_totals.push(BailoutGasVolumeTotal {
+                gas_id: event.gas_id.clone(),
+                surface_volume_liter: event.surface_volume_liter,
+            });
+        }
+    }
+
+    BailoutGasVolumePlan {
+        rmv_liter_per_min,
+        total_surface_volume_liter: gas_totals
+            .iter()
+            .map(|total| total.surface_volume_liter)
+            .sum(),
+        event_consumption,
+        gas_totals,
+    }
+}
+
+fn event_volume_inputs<'a>(
+    event: &'a RuntimeEvent,
+    environment: &EnvironmentSettings,
+) -> Option<(&'a str, f64, f64)> {
+    let pressure_at = |depth_meter| {
+        ambient_pressure_bar(
+            depth_meter,
+            environment.surface_pressure_bar,
+            environment.water_density_kg_l,
+        )
+    };
+
+    match event {
+        RuntimeEvent::Descent {
+            start_depth_meter,
+            end_depth_meter,
+            duration_min,
+            gas_id,
+        }
+        | RuntimeEvent::ProfileTransition {
+            start_depth_meter,
+            end_depth_meter,
+            duration_min,
+            gas_id,
+        }
+        | RuntimeEvent::Ascent {
+            start_depth_meter,
+            end_depth_meter,
+            duration_min,
+            gas_id,
+        } => Some((
+            gas_id,
+            *duration_min,
+            (pressure_at(*start_depth_meter) + pressure_at(*end_depth_meter)) / 2.0,
+        )),
+        RuntimeEvent::ConstantDepthSegment {
+            depth_meter,
+            duration_min,
+            gas_id,
+        } => Some((gas_id, *duration_min, pressure_at(*depth_meter))),
+        RuntimeEvent::GasSwitch { .. } => None,
+        RuntimeEvent::GasSwitchDelay {
+            depth_meter,
+            duration_min,
+            gas_id,
+        }
+        | RuntimeEvent::DecoStopHold {
+            depth_meter,
+            duration_min,
+            gas_id,
+        } => Some((gas_id, f64::from(*duration_min), pressure_at(*depth_meter))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::settings::AltitudeMode;
+
+    fn environment() -> EnvironmentSettings {
+        EnvironmentSettings {
+            altitude_mode: AltitudeMode::Manual,
+            elevation_meters: 0.0,
+            assume_tissue_equilibration: true,
+            surface_pressure_bar: 1.0,
+            water_density_kg_l: 1.0,
+            lung_vapor_pressure_bar: 0.0567,
+        }
+    }
+
+    #[test]
+    fn applies_rmv_at_average_ambient_pressure_and_aggregates_by_gas() {
+        let events = vec![
+            RuntimeEvent::Ascent {
+                start_depth_meter: 30.0,
+                end_depth_meter: 20.0,
+                duration_min: 1.0,
+                gas_id: "gas-a".into(),
+            },
+            RuntimeEvent::DecoStopHold {
+                depth_meter: 20.0,
+                duration_min: 2,
+                gas_id: "gas-a".into(),
+            },
+            RuntimeEvent::GasSwitch {
+                depth_meter: 20.0,
+                from_gas_id: "gas-a".into(),
+                to_gas_id: "gas-b".into(),
+            },
+            RuntimeEvent::GasSwitchDelay {
+                depth_meter: 20.0,
+                duration_min: 1,
+                gas_id: "gas-b".into(),
+            },
+            RuntimeEvent::Ascent {
+                start_depth_meter: 20.0,
+                end_depth_meter: 0.0,
+                duration_min: 2.0,
+                gas_id: "gas-b".into(),
+            },
+        ];
+
+        let plan = calculate_bailout_gas_volume_plan(20.0, &environment(), &events);
+
+        assert_eq!(plan.event_consumption.len(), 4);
+        assert!((plan.event_consumption[0].average_ambient_pressure_bar - 3.5).abs() < 1e-9);
+        assert!((plan.gas_totals[0].surface_volume_liter - 190.0).abs() < 1e-9);
+        assert_eq!(plan.gas_totals[0].gas_id, "gas-a");
+        assert!((plan.gas_totals[1].surface_volume_liter - 140.0).abs() < 1e-9);
+        assert_eq!(plan.gas_totals[1].gas_id, "gas-b");
+        assert!((plan.total_surface_volume_liter - 330.0).abs() < 1e-9);
+    }
+}

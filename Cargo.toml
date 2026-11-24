@@ -1,0 +1,17 @@
+[package]
+name = "c17-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/balgf/c17-core"
+homepage = "https://github.com/balgf/c17-core"
+documentation = "https://docs.rs/c17-core"
+description = "Pure-Rust Bühlmann ZH-L16C and Baker Gradient Factor technical decompression engine"
+keywords = ["diving", "decompression", "buhlmann", "trimix", "ccr"]
+categories = ["science", "algorithms", "simulation"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

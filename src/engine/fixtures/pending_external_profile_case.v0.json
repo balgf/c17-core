@@ -1,0 +1,107 @@
+{
+  "schemaVersion": "c17.external-profile-case.v0",
+  "caseId": "pending-source-vetted-air-30m-20min-zhl16c-gf30-70",
+  "caseStatus": "pending",
+  "source": {
+    "title": "Pending source-vetted Buhlmann ZH-L16C GF full-profile case",
+    "version": "pending",
+    "locator": "pending",
+    "notes": "Format template only. This fixture does not contain source-vetted expected decompression outputs."
+  },
+  "admission": {
+    "blocker": "No trusted external source has supplied complete expected stops, timing, runtime events, and tissue or ceiling checkpoints for this named profile.",
+    "requiredOutputs": [
+      "algorithm and coefficient set",
+      "surface pressure, water density, lung vapor pressure, and initial tissue assumptions",
+      "gradient factor low/high values",
+      "descent, ascent, stop, and gas-switch rate assumptions",
+      "input profile segments and gases",
+      "expected decompression stops and gas switches",
+      "expected total ascent, stop, and switch-delay times",
+      "expected runtime event sequence",
+      "expected tissue, ceiling, or leading-compartment checkpoints"
+    ]
+  },
+  "request": {
+    "configuration": {
+      "environment": {
+        "altitudeMode": "manual",
+        "elevationMeters": 0.0,
+        "assumeTissueEquilibration": true,
+        "surfacePressureBar": 1.013,
+        "waterDensityKgL": 1.03,
+        "lungVaporPressureBar": 0.0567
+      },
+      "conservatism": {
+        "gfLow": 0.3,
+        "gfHigh": 0.7,
+        "autoOptimizeHelium": false
+      },
+      "rates": {
+        "includeDescentInBottomTime": false,
+        "descentMeterPerMin": 20.0,
+        "ascentProfile": {
+          "bottomToFirstStopMeterPerMin": 10.0,
+          "betweenStopsMeterPerMin": 3.0,
+          "lastStopToSurfaceMeterPerMin": 1.0
+        },
+        "stopIntervalMeter": 3.0,
+        "lastStopDepthMeter": 6.0,
+        "gasSwitchDelayMin": 1,
+        "gasSwitchAtDecoStops": false
+      },
+      "gasThresholds": {
+        "po2MinBar": 0.16,
+        "po2MaxBar": 1.65,
+        "bottomGasPo2ModBar": 1.4,
+        "decoGasPo2ModBar": 1.65,
+        "pn2MaxBar": 4.0,
+        "pheMaxBar": 13.0
+      },
+      "rebreatherSetup": {
+        "mode": "OC",
+        "ccrOptions": {
+          "defaultSetpointBar": 1.1,
+          "showO2SensorValues": false,
+          "showCcrSetpoints": false,
+          "allowOcGasAsDiluent": false,
+          "gasplotFraction": 0.3
+        }
+      },
+      "plannerSetup": {
+        "showWarningsForIsobaricCounterdiffusion": true
+      },
+      "gasRack": [
+        {
+          "id": "cyl_default_01",
+          "name": "Air Bottom Baseline",
+          "fO2": 0.21,
+          "fHe": 0.0,
+          "fN2": 0.79,
+          "usageType": "BOTTOM",
+          "switchDepthMeter": 0.0,
+          "maxOperatingDepthMeter": 54.0,
+          "isDiluent": true,
+          "isBailout": false
+        }
+      ]
+    },
+    "diveProfile": {
+      "targetDepthMeter": 30.0,
+      "bottomTimeMin": 20.0,
+      "gasId": "cyl_default_01"
+    }
+  },
+  "expectedOutputs": {
+    "noDecompressionLimitMin": null,
+    "decompressionStops": null,
+    "gasSwitches": null,
+    "totalDecompressionStopTimeMin": null,
+    "totalGasSwitchDelayTimeMin": null,
+    "totalAscentTimeMin": null,
+    "finalDepthMeter": null,
+    "runtimeEventKinds": null,
+    "tissueSnapshotCount": null,
+    "tissueSnapshotCheckpoints": null
+  }
+}

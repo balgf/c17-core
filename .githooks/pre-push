@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "==> Running c17-core pre-push drift gate..."
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo test --doc
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+echo "==> c17-core pre-push gate passed."
