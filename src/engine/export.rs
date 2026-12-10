@@ -114,6 +114,15 @@ fn build_validation_boundary(configuration: &GlobalSettings) -> Value {
         } else {
             "not-active"
         },
+        "ocGasVolumeModeling": if is_ccr {
+            "not-active"
+        } else if configuration.planner_setup.bottom_rmv_liter_per_min.is_some()
+            || configuration.planner_setup.deco_rmv_liter_per_min.is_some()
+        {
+            "bottom-and-deco-rmv-average-ambient-pressure-by-event"
+        } else {
+            "not-configured"
+        },
         "ccrBailoutGasVolumeModeling": if !is_ccr {
             "not-active"
         } else if configuration.planner_setup.bailout_rmv_liter_per_min.is_some() {
@@ -149,6 +158,7 @@ fn build_validation_planner_output(result: &DivePlanResult) -> Value {
         "runtimeTimeline": &result.runtime_timeline,
         "runtimeExposures": &result.runtime_exposures,
         "runtimeTimelineCeilingAudit": build_runtime_timeline_ceiling_audit(result),
+        "gasVolumePlan": &result.gas_volume_plan,
         "bailoutPlan": &result.bailout_plan,
         "tissueCheckpoints": result
             .tissue_snapshots

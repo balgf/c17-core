@@ -109,6 +109,52 @@ pub struct BailoutGasVolumePlan {
     pub total_surface_volume_liter: f64,
 }
 
+/// Surface-equivalent open-circuit gas volume consumed during a single runtime event.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GasVolumeEvent {
+    /// Zero-based index of the event in [`DivePlanResult::runtime_timeline`].
+    pub event_index: usize,
+    /// Classification of the runtime event.
+    pub event_kind: super::super::runtime::RuntimeEventKind,
+    /// Identifier of the open-circuit gas breathed during this event.
+    pub gas_id: String,
+    /// Surface respiratory minute volume applied to this event (`L/min`).
+    pub rmv_liter_per_min: f64,
+    /// Event duration in minutes.
+    pub duration_min: f64,
+    /// Average hydrostatic ambient pressure during the event in bar.
+    pub average_ambient_pressure_bar: f64,
+    /// Consumed gas volume expressed in surface-equivalent liters.
+    pub surface_volume_liter: f64,
+}
+
+/// Total surface-equivalent open-circuit gas volume aggregated for one cylinder gas.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GasVolumeTotal {
+    /// Identifier of the open-circuit gas.
+    pub gas_id: String,
+    /// Cumulative surface-equivalent volume required in liters.
+    pub surface_volume_liter: f64,
+}
+
+/// Open-circuit gas consumption summary across the full modeled dive timeline.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GasVolumePlan {
+    /// Surface respiratory minute volume applied to descent and bottom profile segments (`L/min`).
+    pub bottom_rmv_liter_per_min: f64,
+    /// Surface respiratory minute volume applied to ascent, switch delays, and deco stops (`L/min`).
+    pub deco_rmv_liter_per_min: f64,
+    /// Per-event gas volume breakdown.
+    pub event_consumption: Vec<GasVolumeEvent>,
+    /// Volume totals grouped by gas identifier in runtime encounter order.
+    pub gas_totals: Vec<GasVolumeTotal>,
+    /// Total surface-equivalent gas volume across all cylinders in liters.
+    pub total_surface_volume_liter: f64,
+}
+
 /// Complete decompression calculation output returned by [`crate::calculate_plan`].
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +177,9 @@ pub struct DivePlanResult {
     pub runtime_exposures: Vec<RuntimeExposure>,
     /// 16-compartment tissue loading and ceiling checkpoints across the dive.
     pub tissue_snapshots: Vec<TissueSnapshot>,
+    /// Optional surface-equivalent open-circuit gas consumption projection (populated in OC mode when RMV is configured).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gas_volume_plan: Option<GasVolumePlan>,
     /// Optional parallel open-circuit emergency bailout plan (populated in CCR mode when bailout gases are designated).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bailout_plan: Option<BailoutPlanResult>,

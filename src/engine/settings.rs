@@ -192,12 +192,19 @@ pub struct CcrOptions {
     pub gasplot_fraction: f64,
 }
 
-/// Additional decompression planner toggles and optional bailout consumption rate.
+/// Additional decompression planner toggles and optional RMV gas-consumption rates.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannerSettings {
     /// When `true`, screens ascent gas switches for isobaric counterdiffusion (ICD) warnings.
     pub show_warnings_for_isobaric_counterdiffusion: bool,
+    /// Optional open-circuit bottom/working respiratory minute volume (`L/min` surface-equivalent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom_rmv_liter_per_min: Option<f64>,
+    /// Optional open-circuit decompression/ascent respiratory minute volume (`L/min` surface-equivalent).
+    /// Falls back to [`Self::bottom_rmv_liter_per_min`] when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deco_rmv_liter_per_min: Option<f64>,
     /// Optional open-circuit bailout respiratory minute volume (`L/min` surface-equivalent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bailout_rmv_liter_per_min: Option<f64>,
@@ -292,6 +299,8 @@ pub fn default_global_settings() -> GlobalSettings {
         },
         planner_setup: PlannerSettings {
             show_warnings_for_isobaric_counterdiffusion: true,
+            bottom_rmv_liter_per_min: Some(20.0),
+            deco_rmv_liter_per_min: Some(15.0),
             bailout_rmv_liter_per_min: None,
         },
         gas_rack: vec![GasRackEntry {

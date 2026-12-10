@@ -74,7 +74,7 @@ pub use engine::gas::{
 pub use engine::planner::{
     calculate_plan, validate_plan_request, BailoutGasVolumeEvent, BailoutGasVolumePlan,
     BailoutGasVolumeTotal, BailoutPlanResult, DivePlanRequest, DivePlanResult,
-    DiveProfileSegmentInput, SquareDiveProfileInput,
+    DiveProfileSegmentInput, GasVolumeEvent, GasVolumePlan, GasVolumeTotal, SquareDiveProfileInput,
 };
 pub use engine::runtime::{
     RuntimeEvent, RuntimeEventKind, RuntimeExposure, RuntimeSetpointPoint,

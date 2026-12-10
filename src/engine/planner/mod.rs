@@ -4,12 +4,14 @@ mod contracts;
 pub use super::error::PlanError;
 pub use contracts::{
     BailoutGasVolumeEvent, BailoutGasVolumePlan, BailoutGasVolumeTotal, BailoutPlanResult,
-    DivePlanRequest, DivePlanResult, DiveProfileSegmentInput, SquareDiveProfileInput,
+    DivePlanRequest, DivePlanResult, DiveProfileSegmentInput, GasVolumeEvent, GasVolumePlan,
+    GasVolumeTotal, SquareDiveProfileInput,
 };
 
 use super::algorithm::buhlmann;
 use super::environment::standard_surface_pressure_bar;
 use super::gas::gas_po2_at_depth_bar;
+use super::gas_volume::calculate_oc_gas_volume_plan;
 use super::icd;
 use super::ndl;
 use super::runtime::{self, RuntimeEvent, RuntimeProfileSegment};
@@ -164,6 +166,34 @@ pub fn calculate_plan(request: DivePlanRequest) -> Result<DivePlanResult, PlanEr
         }
     }
 
+    let gas_volume_plan = if matches!(configuration.rebreather_setup.mode, RebreatherMode::Oc) {
+        let bottom = configuration.planner_setup.bottom_rmv_liter_per_min;
+        let deco = configuration.planner_setup.deco_rmv_liter_per_min;
+        match (bottom, deco) {
+            (Some(bottom_rmv), Some(deco_rmv)) => Some(calculate_oc_gas_volume_plan(
+                bottom_rmv,
+                deco_rmv,
+                &configuration.environment,
+                &planned_ascent.runtime_timeline,
+            )),
+            (Some(bottom_rmv), None) => Some(calculate_oc_gas_volume_plan(
+                bottom_rmv,
+                bottom_rmv,
+                &configuration.environment,
+                &planned_ascent.runtime_timeline,
+            )),
+            (None, Some(deco_rmv)) => Some(calculate_oc_gas_volume_plan(
+                deco_rmv,
+                deco_rmv,
+                &configuration.environment,
+                &planned_ascent.runtime_timeline,
+            )),
+            (None, None) => None,
+        }
+    } else {
+        None
+    };
+
     let bailout_plan = bailout::calculate_deepest_point_track(configuration, &schedule_segments)?;
 
     if let Some(bailout) = &bailout_plan {
@@ -280,6 +310,7 @@ pub fn calculate_plan(request: DivePlanRequest) -> Result<DivePlanResult, PlanEr
         runtime_timeline: planned_ascent.runtime_timeline,
         runtime_exposures,
         tissue_snapshots,
+        gas_volume_plan,
         bailout_plan,
         warnings,
     })
@@ -493,6 +524,18 @@ fn validate_rebreather_setup(configuration: &GlobalSettings) -> Result<(), PlanE
 }
 
 fn validate_planner_setup(configuration: &GlobalSettings) -> Result<(), PlanError> {
+    if let Some(rmv_liter_per_min) = configuration.planner_setup.bottom_rmv_liter_per_min {
+        if !is_positive_finite(rmv_liter_per_min) {
+            return Err("Bottom RMV must be greater than zero when configured.".into());
+        }
+    }
+
+    if let Some(rmv_liter_per_min) = configuration.planner_setup.deco_rmv_liter_per_min {
+        if !is_positive_finite(rmv_liter_per_min) {
+            return Err("Deco RMV must be greater than zero when configured.".into());
+        }
+    }
+
     if let Some(rmv_liter_per_min) = configuration.planner_setup.bailout_rmv_liter_per_min {
         if !is_positive_finite(rmv_liter_per_min) {
             return Err("Bailout RMV must be greater than zero when configured.".into());
@@ -1715,6 +1758,74 @@ mod tests {
             request,
             "Bailout RMV must be greater than zero when configured.",
         );
+    }
+
+    #[test]
+    fn rejects_invalid_configured_oc_rmv_values() {
+        let mut bottom_request = default_request();
+        bottom_request
+            .configuration
+            .planner_setup
+            .bottom_rmv_liter_per_min = Some(0.0);
+        expect_plan_error(
+            bottom_request,
+            "Bottom RMV must be greater than zero when configured.",
+        );
+
+        let mut deco_request = default_request();
+        deco_request
+            .configuration
+            .planner_setup
+            .deco_rmv_liter_per_min = Some(-5.0);
+        expect_plan_error(
+            deco_request,
+            "Deco RMV must be greater than zero when configured.",
+        );
+    }
+
+    #[test]
+    fn calculates_oc_per_gas_volume_totals_and_respects_optional_rmv() {
+        let mut request = default_request();
+        request.dive_profile.target_depth_meter = 45.0;
+        request.dive_profile.bottom_time_min = 20.0;
+        request.configuration.gas_rack.push(ean50_deco_gas());
+        request.configuration.gas_rack.push(oxygen_deco_gas());
+
+        let result = calculate_plan(request.clone()).expect("multi-gas OC plan");
+        let volume = result
+            .gas_volume_plan
+            .as_ref()
+            .expect("default OC plan includes gas volume projection");
+        assert_eq!(volume.bottom_rmv_liter_per_min, 20.0);
+        assert_eq!(volume.deco_rmv_liter_per_min, 15.0);
+        assert_eq!(volume.gas_totals.len(), 3);
+        assert!(volume.total_surface_volume_liter > 0.0);
+        let summed: f64 = volume
+            .gas_totals
+            .iter()
+            .map(|total| total.surface_volume_liter)
+            .sum();
+        assert!((summed - volume.total_surface_volume_liter).abs() < 1e-6);
+
+        // Clearing deco RMV falls back to bottom RMV for both phases.
+        let mut fallback_request = request.clone();
+        fallback_request
+            .configuration
+            .planner_setup
+            .deco_rmv_liter_per_min = None;
+        let fallback_result = calculate_plan(fallback_request).expect("bottom-only RMV plan");
+        let fallback_volume = fallback_result
+            .gas_volume_plan
+            .as_ref()
+            .expect("bottom-only RMV calculates volume");
+        assert_eq!(fallback_volume.deco_rmv_liter_per_min, 20.0);
+        assert!(fallback_volume.total_surface_volume_liter > volume.total_surface_volume_liter);
+
+        // Clearing both RMVs disables OC gas volume projection.
+        request.configuration.planner_setup.bottom_rmv_liter_per_min = None;
+        request.configuration.planner_setup.deco_rmv_liter_per_min = None;
+        let disabled_result = calculate_plan(request).expect("plan without RMV");
+        assert!(disabled_result.gas_volume_plan.is_none());
     }
 
     #[test]
