@@ -72,9 +72,12 @@ pub use engine::gas::{
     min_operating_depth_meter_for_po2,
 };
 pub use engine::planner::{
-    calculate_plan, validate_plan_request, BailoutGasVolumeEvent, BailoutGasVolumePlan,
+    calculate_plan, calculate_repetitive_plan, validate_plan_request,
+    validate_repetitive_plan_request, BailoutGasVolumeEvent, BailoutGasVolumePlan,
     BailoutGasVolumeTotal, BailoutPlanResult, DivePlanRequest, DivePlanResult,
-    DiveProfileSegmentInput, GasVolumeEvent, GasVolumePlan, GasVolumeTotal, SquareDiveProfileInput,
+    DiveProfileSegmentInput, GasVolumeEvent, GasVolumePlan, GasVolumeTotal, RepetitiveDiveInput,
+    RepetitiveDiveOutput, RepetitiveDivePlanRequest, RepetitiveDivePlanResult,
+    SquareDiveProfileInput,
 };
 pub use engine::runtime::{
     RuntimeEvent, RuntimeEventKind, RuntimeExposure, RuntimeSetpointPoint,
@@ -88,8 +91,8 @@ pub use engine::settings::{
 };
 pub use engine::toxicity::{
     build_oxygen_toxicity_projection, cns_percent_for_exposure, cns_percent_for_linear_exposure,
-    otu_for_exposure, otu_for_linear_exposure, OxygenToxicityPoint, OxygenToxicityProjection,
-    OTU_ONE_DAY_LIMIT,
+    decay_cns_percent_for_surface_interval, otu_for_exposure, otu_for_linear_exposure,
+    OxygenToxicityPoint, OxygenToxicityProjection, CNS_SURFACE_HALF_TIME_MIN, OTU_ONE_DAY_LIMIT,
 };
 pub use engine::units::{
     MetricBaseUnits, BAR_PER_PSI, CUBIC_FEET_PER_LITER, FEET_PER_METER, KG_PER_POUND,

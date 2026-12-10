@@ -1,26 +1,39 @@
-use super::gas::{
-    modeled_inspired_inert_gas_pressures, selected_gas, surface_air_inspired_pressures,
-    InspiredInertGasPressures,
-};
+#[cfg(test)]
+use super::gas::surface_air_inspired_pressures;
+use super::gas::{modeled_inspired_inert_gas_pressures, selected_gas, InspiredInertGasPressures};
 use super::helpers::{configured_ascent_step_meter, segment_duration_min, tissues_allow_depth};
 use super::runtime::{self, RuntimeProfileSegment};
 use super::settings::{GasRackEntry, GlobalSettings};
-use super::tissue::{
-    surface_equilibrium, update_constant_depth, update_modeled_linear_depth, TissueState,
-};
+#[cfg(test)]
+use super::tissue::surface_equilibrium;
+use super::tissue::{update_constant_depth, update_modeled_linear_depth, TissueState};
 
 pub const MAX_DIRECT_ASCENT_NDL_MIN: u32 = 720;
 
+#[cfg(test)]
 pub fn estimate_direct_ascent_ndl_min(
     configuration: &GlobalSettings,
     target_depth_meter: f64,
     gas_id: &str,
 ) -> Option<f64> {
-    let gas = selected_gas(configuration, gas_id)?;
     let surface_inspired = surface_air_inspired_pressures(&configuration.environment);
+    estimate_direct_ascent_ndl_min_from_tissues(
+        configuration,
+        target_depth_meter,
+        gas_id,
+        surface_equilibrium(surface_inspired),
+    )
+}
+
+pub fn estimate_direct_ascent_ndl_min_from_tissues(
+    configuration: &GlobalSettings,
+    target_depth_meter: f64,
+    gas_id: &str,
+    initial_tissues: TissueState,
+) -> Option<f64> {
+    let gas = selected_gas(configuration, gas_id)?;
     let depth_inspired =
         modeled_inspired_inert_gas_pressures(configuration, gas, target_depth_meter);
-    let initial_tissues = surface_equilibrium(surface_inspired);
 
     for duration_min in 0..=MAX_DIRECT_ASCENT_NDL_MIN {
         if !allows_no_stop_profile(
@@ -38,13 +51,32 @@ pub fn estimate_direct_ascent_ndl_min(
     Some(MAX_DIRECT_ASCENT_NDL_MIN as f64)
 }
 
+#[cfg(test)]
 pub fn estimate_profile_remaining_ndl_min(
     configuration: &GlobalSettings,
     segments: &[RuntimeProfileSegment],
 ) -> Option<f64> {
-    let profile_runtime = runtime::build_profile_runtime(configuration, segments)?;
+    let surface_inspired = surface_air_inspired_pressures(&configuration.environment);
+    estimate_profile_remaining_ndl_min_from_tissues(
+        configuration,
+        segments,
+        surface_equilibrium(surface_inspired),
+    )
+}
+
+pub fn estimate_profile_remaining_ndl_min_from_tissues(
+    configuration: &GlobalSettings,
+    segments: &[RuntimeProfileSegment],
+    initial_tissues: TissueState,
+) -> Option<f64> {
+    let profile_runtime =
+        runtime::build_profile_runtime_from_tissues(configuration, segments, initial_tissues)?;
     let final_gas = selected_gas(configuration, &profile_runtime.final_gas_id)?;
-    let loaded_tissues = runtime::apply_profile_runtime(configuration, &profile_runtime)?;
+    let loaded_tissues = runtime::apply_profile_runtime_from_tissues(
+        configuration,
+        &profile_runtime,
+        initial_tissues,
+    )?;
     let final_depth_inspired = modeled_inspired_inert_gas_pressures(
         configuration,
         final_gas,

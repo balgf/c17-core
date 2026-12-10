@@ -5,9 +5,11 @@ use super::algorithm::buhlmann::{
 };
 use super::gas::{
     ccr_setpoint_transition_depths_meter, inspired_inert_gas_pressures, modeled_gas_pressures,
-    modeled_inspired_inert_gas_pressures, InspiredInertGasPressures,
+    modeled_inspired_inert_gas_pressures, surface_air_inspired_pressures,
+    InspiredInertGasPressures,
 };
-use super::settings::{GasRackEntry, GlobalSettings};
+use super::runtime::TissueSnapshot;
+use super::settings::{EnvironmentSettings, GasRackEntry, GlobalSettings};
 
 const DEPTH_TOLERANCE_METER: f64 = 1e-9;
 
@@ -29,6 +31,33 @@ pub fn surface_equilibrium(inspired: InspiredInertGasPressures) -> TissueState {
             helium_bar: inspired.helium_bar,
         }; COMPARTMENT_COUNT],
     }
+}
+
+/// Applies constant-depth Haldane off-gassing at the surface breathing ambient air.
+pub fn surface_interval_offgas(
+    initial_state: TissueState,
+    environment: &EnvironmentSettings,
+    duration_min: f64,
+) -> TissueState {
+    if duration_min <= 0.0 || !duration_min.is_finite() {
+        return initial_state;
+    }
+
+    let surface_inspired = surface_air_inspired_pressures(environment);
+    update_constant_depth(initial_state, surface_inspired, duration_min)
+}
+
+/// Reconstructs a 16-compartment [`TissueState`] from a serialized [`TissueSnapshot`].
+pub fn tissue_state_from_snapshot(snapshot: &TissueSnapshot) -> Option<TissueState> {
+    if snapshot.compartments.len() != COMPARTMENT_COUNT {
+        return None;
+    }
+
+    let compartments = std::array::from_fn(|index| TissueCompartment {
+        nitrogen_bar: snapshot.compartments[index].nitrogen_bar,
+        helium_bar: snapshot.compartments[index].helium_bar,
+    });
+    Some(TissueState { compartments })
 }
 
 pub fn update_constant_depth(

@@ -2,16 +2,17 @@ use serde::Serialize;
 
 use super::algorithm::buhlmann::COMPARTMENT_COUNT;
 use super::ceiling::tissue_ceiling;
+#[cfg(test)]
+use super::gas::surface_air_inspired_pressures;
 use super::gas::{
     ccr_setpoint_transition_depths_meter, gas_po2_at_depth_bar, inspired_inert_gas_pressures,
     modeled_gas_pressures, modeled_inspired_inert_gas_pressures, selected_gas,
-    surface_air_inspired_pressures,
 };
 use super::helpers::{segment_duration_min, tissues_allow_depth};
 use super::settings::{GasRackEntry, GasUsageType, GlobalSettings, RebreatherMode};
-use super::tissue::{
-    surface_equilibrium, update_constant_depth, update_modeled_linear_depth, TissueState,
-};
+#[cfg(test)]
+use super::tissue::surface_equilibrium;
+use super::tissue::{update_constant_depth, update_modeled_linear_depth, TissueState};
 
 const DEPTH_TOLERANCE_METER: f64 = 1e-9;
 const MAX_PROFILE_TRANSITION_HOLD_TIME_MIN: u32 = 720;
@@ -247,15 +248,28 @@ impl RuntimeEvent {
     }
 }
 
+#[cfg(test)]
 pub fn build_profile_runtime(
     configuration: &GlobalSettings,
     segments: &[RuntimeProfileSegment],
 ) -> Option<ProfileRuntime> {
+    let surface_inspired = surface_air_inspired_pressures(&configuration.environment);
+    build_profile_runtime_from_tissues(
+        configuration,
+        segments,
+        surface_equilibrium(surface_inspired),
+    )
+}
+
+pub fn build_profile_runtime_from_tissues(
+    configuration: &GlobalSettings,
+    segments: &[RuntimeProfileSegment],
+    initial_tissues: TissueState,
+) -> Option<ProfileRuntime> {
     let first_segment = segments.first()?;
     let initial_gas = selected_gas(configuration, &first_segment.gas_id)?;
-    let surface_inspired = surface_air_inspired_pressures(&configuration.environment);
     let mut events = Vec::new();
-    let mut tissues = surface_equilibrium(surface_inspired);
+    let mut tissues = initial_tissues;
     let mut current_depth_meter = 0.0;
     let mut current_gas = initial_gas;
 
@@ -429,31 +443,19 @@ fn profile_transition_allows_depth(
     ))
 }
 
-pub fn apply_profile_runtime(
+pub fn apply_profile_runtime_from_tissues(
     configuration: &GlobalSettings,
     profile_runtime: &ProfileRuntime,
+    initial_tissues: TissueState,
 ) -> Option<TissueState> {
     let _initial_gas = selected_gas(configuration, &profile_runtime.initial_gas_id)?;
-    let surface_inspired = surface_air_inspired_pressures(&configuration.environment);
-    let mut tissues = surface_equilibrium(surface_inspired);
+    let mut tissues = initial_tissues;
 
     for event in &profile_runtime.events {
         tissues = apply_runtime_event(configuration, tissues, event)?;
     }
 
     Some(tissues)
-}
-
-pub fn build_tissue_snapshots(
-    configuration: &GlobalSettings,
-    initial_gas_id: &str,
-    events: &[RuntimeEvent],
-) -> Option<Vec<TissueSnapshot>> {
-    let _initial_gas = selected_gas(configuration, initial_gas_id)?;
-    let surface_inspired = surface_air_inspired_pressures(&configuration.environment);
-    let tissues = surface_equilibrium(surface_inspired);
-
-    build_tissue_snapshots_from_state(configuration, tissues, 0.0, 0.0, events)
 }
 
 pub(crate) fn build_tissue_snapshots_from_state(

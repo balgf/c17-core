@@ -5,18 +5,23 @@ pub use super::error::PlanError;
 pub use contracts::{
     BailoutGasVolumeEvent, BailoutGasVolumePlan, BailoutGasVolumeTotal, BailoutPlanResult,
     DivePlanRequest, DivePlanResult, DiveProfileSegmentInput, GasVolumeEvent, GasVolumePlan,
-    GasVolumeTotal, SquareDiveProfileInput,
+    GasVolumeTotal, RepetitiveDiveInput, RepetitiveDiveOutput, RepetitiveDivePlanRequest,
+    RepetitiveDivePlanResult, SquareDiveProfileInput,
 };
 
 use super::algorithm::buhlmann;
 use super::environment::standard_surface_pressure_bar;
-use super::gas::gas_po2_at_depth_bar;
+use super::gas::{gas_po2_at_depth_bar, surface_air_inspired_pressures};
 use super::gas_volume::calculate_oc_gas_volume_plan;
 use super::icd;
 use super::ndl;
 use super::runtime::{self, RuntimeEvent, RuntimeProfileSegment};
 use super::schedule;
 use super::settings::{AltitudeMode, GasRackEntry, GasUsageType, GlobalSettings, RebreatherMode};
+use super::tissue::{
+    surface_equilibrium, surface_interval_offgas, tissue_state_from_snapshot, TissueState,
+};
+use super::toxicity::{build_oxygen_toxicity_projection, decay_cns_percent_for_surface_interval};
 use super::units::METRIC_BASE_UNITS;
 
 const GAS_FRACTION_TOLERANCE: f64 = 1e-6;
@@ -50,7 +55,174 @@ const BAILOUT_GAS_VOLUME_BOUNDARY_WARNING: &str =
 /// or elevation limits).
 pub fn calculate_plan(request: DivePlanRequest) -> Result<DivePlanResult, PlanError> {
     validate_plan_request(&request)?;
+    let surface_inspired = surface_air_inspired_pressures(&request.configuration.environment);
+    let initial_tissues = surface_equilibrium(surface_inspired);
+    calculate_plan_from_tissues(&request, initial_tissues)
+}
 
+/// Calculates a multi-dive repetitive day schedule carrying 16-compartment N₂ and He residual
+/// loading, NOAA 90-minute CNS% surface decay, cumulative daily OTU, and rolled-up gas volumes
+/// across successive dives separated by surface intervals.
+///
+/// # Errors
+///
+/// Returns [`PlanError`] if `request.dives` is empty, a surface interval for Dive 2+ is missing
+/// or non-positive, or any dive violates physiological or configuration constraints.
+pub fn calculate_repetitive_plan(
+    request: RepetitiveDivePlanRequest,
+) -> Result<RepetitiveDivePlanResult, PlanError> {
+    validate_repetitive_plan_request(&request)?;
+
+    let surface_inspired = surface_air_inspired_pressures(&request.configuration.environment);
+    let mut current_tissues = surface_equilibrium(surface_inspired);
+    let mut current_cns = 0.0;
+    let mut current_otu = 0.0;
+    let mut dives = Vec::with_capacity(request.dives.len());
+    let mut total_dive_runtime_min = 0.0;
+    let mut total_surface_interval_min = 0.0;
+    let mut peak_cns_percent = 0.0_f64;
+    let mut rolled_gas_totals: Vec<GasVolumeTotal> = Vec::new();
+    let mut any_gas_volume = false;
+
+    for (index, dive_input) in request.dives.iter().enumerate() {
+        let dive_number = index + 1;
+        let surface_interval_before_min = if index == 0 {
+            0.0
+        } else {
+            let si = dive_input.surface_interval_min.unwrap_or(0.0);
+            current_tissues =
+                surface_interval_offgas(current_tissues, &request.configuration.environment, si);
+            current_cns = decay_cns_percent_for_surface_interval(current_cns, si);
+            total_surface_interval_min += si;
+            si
+        };
+
+        let dive_request = DivePlanRequest {
+            configuration: request.configuration.clone(),
+            dive_profile: dive_input.dive_profile.clone(),
+        };
+        let plan = calculate_plan_from_tissues(&dive_request, current_tissues)?;
+        let dive_runtime = runtime::total_runtime_min(&plan.runtime_timeline);
+        total_dive_runtime_min += dive_runtime;
+
+        let toxicity = build_oxygen_toxicity_projection(&plan.runtime_exposures);
+        let starting_cns_percent = current_cns;
+        let dive_cns_percent = toxicity.as_ref().map_or(0.0, |tox| tox.total_cns_percent);
+        let ending_cns_percent = starting_cns_percent + dive_cns_percent;
+        let starting_otu = current_otu;
+        let dive_otu = toxicity.as_ref().map_or(0.0, |tox| tox.total_otu);
+        let ending_otu = starting_otu + dive_otu;
+
+        peak_cns_percent = peak_cns_percent.max(ending_cns_percent);
+        current_cns = ending_cns_percent;
+        current_otu = ending_otu;
+
+        if let Some(volume_plan) = &plan.gas_volume_plan {
+            any_gas_volume = true;
+            for total in &volume_plan.gas_totals {
+                if let Some(existing) = rolled_gas_totals
+                    .iter_mut()
+                    .find(|entry| entry.gas_id == total.gas_id)
+                {
+                    existing.surface_volume_liter += total.surface_volume_liter;
+                } else {
+                    rolled_gas_totals.push(total.clone());
+                }
+            }
+        }
+
+        current_tissues = plan
+            .tissue_snapshots
+            .last()
+            .and_then(tissue_state_from_snapshot)
+            .ok_or_else(|| {
+                PlanError::new(format!(
+                    "Unable to extract ending tissue state from Dive {dive_number}."
+                ))
+            })?;
+
+        dives.push(RepetitiveDiveOutput {
+            dive_number,
+            surface_interval_before_min,
+            starting_cns_percent,
+            dive_cns_percent,
+            ending_cns_percent,
+            starting_otu,
+            dive_otu,
+            ending_otu,
+            plan,
+        });
+    }
+
+    let (total_gas_totals, total_surface_volume_liter) = if any_gas_volume {
+        let sum = rolled_gas_totals
+            .iter()
+            .map(|total| total.surface_volume_liter)
+            .sum();
+        (Some(rolled_gas_totals), Some(sum))
+    } else {
+        (None, None)
+    };
+
+    Ok(RepetitiveDivePlanResult {
+        dives,
+        total_dive_runtime_min,
+        total_surface_interval_min,
+        peak_cns_percent,
+        total_daily_otu: current_otu,
+        total_gas_totals,
+        total_surface_volume_liter,
+    })
+}
+
+/// Validates a [`RepetitiveDivePlanRequest`] including surface intervals and every dive profile.
+///
+/// # Errors
+///
+/// Returns [`PlanError`] on empty dive lists, invalid surface intervals, or invalid dive inputs.
+pub fn validate_repetitive_plan_request(
+    request: &RepetitiveDivePlanRequest,
+) -> Result<(), PlanError> {
+    if request.dives.is_empty() {
+        return Err(PlanError::new(
+            "Repetitive dive plan requires at least one dive.",
+        ));
+    }
+
+    for (index, dive) in request.dives.iter().enumerate() {
+        let dive_number = index + 1;
+        if index > 0 {
+            match dive.surface_interval_min {
+                Some(si) if is_positive_finite(si) => {}
+                _ => {
+                    return Err(PlanError::new(format!(
+                        "Dive {dive_number} requires a surface interval greater than 0 minutes."
+                    )));
+                }
+            }
+        } else if let Some(si) = dive.surface_interval_min {
+            if !si.is_finite() || si < 0.0 {
+                return Err(PlanError::new(
+                    "Dive 1 surface interval must be zero or omitted.",
+                ));
+            }
+        }
+
+        let single_request = DivePlanRequest {
+            configuration: request.configuration.clone(),
+            dive_profile: dive.dive_profile.clone(),
+        };
+        validate_plan_request(&single_request)
+            .map_err(|err| PlanError::new(format!("Dive {dive_number}: {err}")))?;
+    }
+
+    Ok(())
+}
+
+fn calculate_plan_from_tissues(
+    request: &DivePlanRequest,
+    initial_tissues: TissueState,
+) -> Result<DivePlanResult, PlanError> {
     let configuration = &request.configuration;
     let profile_segments = normalized_profile_segments(&request.dive_profile)?;
     let initial_profile_segment = profile_segments
@@ -68,16 +240,22 @@ pub fn calculate_plan(request: DivePlanRequest) -> Result<DivePlanResult, PlanEr
             .collect::<Vec<_>>();
 
         Some(
-            ndl::estimate_profile_remaining_ndl_min(configuration, &ndl_segments).ok_or_else(
-                || PlanError::new("Unable to estimate no-decompression limit for this profile."),
-            )?,
+            ndl::estimate_profile_remaining_ndl_min_from_tissues(
+                configuration,
+                &ndl_segments,
+                initial_tissues,
+            )
+            .ok_or_else(|| {
+                PlanError::new("Unable to estimate no-decompression limit for this profile.")
+            })?,
         )
     } else {
         Some(
-            ndl::estimate_direct_ascent_ndl_min(
+            ndl::estimate_direct_ascent_ndl_min_from_tissues(
                 configuration,
                 initial_profile_segment.target_depth_meter,
                 &initial_profile_segment.gas_id,
+                initial_tissues,
             )
             .ok_or_else(|| {
                 PlanError::new("Selected dive profile gas is not present in the gas rack.")
@@ -101,8 +279,12 @@ pub fn calculate_plan(request: DivePlanRequest) -> Result<DivePlanResult, PlanEr
             gas_id: segment.gas_id.clone(),
         })
         .collect::<Vec<_>>();
-    let profile_runtime = runtime::build_profile_runtime(configuration, &profile_runtime_segments)
-        .ok_or_else(|| PlanError::new("Unable to build runtime profile for dive segments."))?;
+    let profile_runtime = runtime::build_profile_runtime_from_tissues(
+        configuration,
+        &profile_runtime_segments,
+        initial_tissues,
+    )
+    .ok_or_else(|| PlanError::new("Unable to build runtime profile for dive segments."))?;
     if matches!(configuration.rebreather_setup.mode, RebreatherMode::Oc) {
         if let Some(profile_exposures) =
             runtime::build_runtime_exposures(configuration, &profile_runtime.events)
@@ -128,14 +310,19 @@ pub fn calculate_plan(request: DivePlanRequest) -> Result<DivePlanResult, PlanEr
         }
     }
 
-    let planned_ascent =
-        schedule::plan_profile_ascent_with_runtime(configuration, &schedule_segments).ok_or_else(
-            || PlanError::new("Unable to calculate a decompression schedule for this profile."),
-        )?;
-    let initial_profile_gas_id = &initial_profile_segment.gas_id;
-    let tissue_snapshots = runtime::build_tissue_snapshots(
+    let planned_ascent = schedule::plan_profile_ascent_from_tissues_with_runtime(
         configuration,
-        initial_profile_gas_id,
+        &schedule_segments,
+        initial_tissues,
+    )
+    .ok_or_else(|| {
+        PlanError::new("Unable to calculate a decompression schedule for this profile.")
+    })?;
+    let tissue_snapshots = runtime::build_tissue_snapshots_from_state(
+        configuration,
+        initial_tissues,
+        0.0,
+        0.0,
         &planned_ascent.runtime_timeline,
     )
     .ok_or_else(|| PlanError::new("Unable to build tissue snapshots for this profile."))?;
@@ -194,7 +381,11 @@ pub fn calculate_plan(request: DivePlanRequest) -> Result<DivePlanResult, PlanEr
         None
     };
 
-    let bailout_plan = bailout::calculate_deepest_point_track(configuration, &schedule_segments)?;
+    let bailout_plan = bailout::calculate_deepest_point_track_from_tissues(
+        configuration,
+        &schedule_segments,
+        initial_tissues,
+    )?;
 
     if let Some(bailout) = &bailout_plan {
         for exposure in &bailout.runtime_exposures {
@@ -1971,5 +2162,240 @@ mod tests {
             deco_request,
             "Gas 'EAN50 Deco' maximum operating depth exceeds configured deco gas pO2 MOD limit.",
         );
+    }
+
+    #[test]
+    fn repetitive_dive_carries_residual_nitrogen_shortens_ndl_and_extends_deco() {
+        let profile = SquareDiveProfileInput {
+            target_depth_meter: 30.0,
+            bottom_time_min: 20.0,
+            gas_id: "cyl_default_01".to_string(),
+            segments: None,
+        };
+
+        let short_si = calculate_repetitive_plan(RepetitiveDivePlanRequest {
+            configuration: default_configuration(),
+            dives: vec![
+                RepetitiveDiveInput {
+                    surface_interval_min: None,
+                    dive_profile: profile.clone(),
+                },
+                RepetitiveDiveInput {
+                    surface_interval_min: Some(45.0),
+                    dive_profile: profile.clone(),
+                },
+            ],
+        })
+        .expect("short-SI repetitive plan");
+
+        let long_si = calculate_repetitive_plan(RepetitiveDivePlanRequest {
+            configuration: default_configuration(),
+            dives: vec![
+                RepetitiveDiveInput {
+                    surface_interval_min: None,
+                    dive_profile: profile.clone(),
+                },
+                RepetitiveDiveInput {
+                    surface_interval_min: Some(240.0),
+                    dive_profile: profile,
+                },
+            ],
+        })
+        .expect("long-SI repetitive plan");
+
+        assert_eq!(short_si.dives.len(), 2);
+        let dive1 = &short_si.dives[0];
+        let dive2_short = &short_si.dives[1];
+        let dive2_long = &long_si.dives[1];
+
+        // Residual N2 carried into Dive 2 start snapshot exceeds Dive 1 surface equilibrium.
+        let dive1_start_n2 = dive1.plan.tissue_snapshots[0].compartments[4].nitrogen_bar;
+        let dive2_start_n2 = dive2_short.plan.tissue_snapshots[0].compartments[4].nitrogen_bar;
+        assert!(dive2_start_n2 > dive1_start_n2);
+
+        // Residual loading increases deco time compared to Dive 1 and longer SI.
+        assert!(
+            dive2_short
+                .plan
+                .ascent_schedule
+                .total_decompression_stop_time_min
+                > dive1.plan.ascent_schedule.total_decompression_stop_time_min
+        );
+        assert!(
+            dive2_short
+                .plan
+                .ascent_schedule
+                .total_decompression_stop_time_min
+                > dive2_long
+                    .plan
+                    .ascent_schedule
+                    .total_decompression_stop_time_min
+        );
+
+        // On a 21m second dive after a 60 min SI, medium compartments significantly cut NDL.
+        let fresh_21m = calculate_plan(DivePlanRequest {
+            configuration: default_configuration(),
+            dive_profile: SquareDiveProfileInput {
+                target_depth_meter: 21.0,
+                bottom_time_min: 15.0,
+                gas_id: "cyl_default_01".to_string(),
+                segments: None,
+            },
+        })
+        .expect("fresh 21m plan");
+        let rep_21m = calculate_repetitive_plan(RepetitiveDivePlanRequest {
+            configuration: default_configuration(),
+            dives: vec![
+                RepetitiveDiveInput {
+                    surface_interval_min: None,
+                    dive_profile: SquareDiveProfileInput {
+                        target_depth_meter: 30.0,
+                        bottom_time_min: 20.0,
+                        gas_id: "cyl_default_01".to_string(),
+                        segments: None,
+                    },
+                },
+                RepetitiveDiveInput {
+                    surface_interval_min: Some(60.0),
+                    dive_profile: SquareDiveProfileInput {
+                        target_depth_meter: 21.0,
+                        bottom_time_min: 15.0,
+                        gas_id: "cyl_default_01".to_string(),
+                        segments: None,
+                    },
+                },
+            ],
+        })
+        .expect("repetitive 21m plan");
+        assert!(
+            rep_21m.dives[1].plan.no_decompression_limit_min < fresh_21m.no_decompression_limit_min
+        );
+    }
+
+    #[test]
+    fn repetitive_dive_decays_cns_with_90_min_half_time_and_accumulates_daily_otu_and_gas() {
+        let mut config = default_configuration();
+        config.gas_rack.push(ean50_deco_gas());
+        let profile = SquareDiveProfileInput {
+            target_depth_meter: 36.0,
+            bottom_time_min: 20.0,
+            gas_id: "cyl_default_01".to_string(),
+            segments: None,
+        };
+
+        let result = calculate_repetitive_plan(RepetitiveDivePlanRequest {
+            configuration: config,
+            dives: vec![
+                RepetitiveDiveInput {
+                    surface_interval_min: None,
+                    dive_profile: profile.clone(),
+                },
+                RepetitiveDiveInput {
+                    surface_interval_min: Some(90.0),
+                    dive_profile: profile,
+                },
+            ],
+        })
+        .expect("two-dive day plan");
+
+        let dive1 = &result.dives[0];
+        let dive2 = &result.dives[1];
+        assert!(dive1.ending_cns_percent > 0.0);
+        // 90-minute surface interval decays CNS% by exactly half.
+        assert!((dive2.starting_cns_percent - dive1.ending_cns_percent * 0.5).abs() < 1e-6);
+        assert!(
+            (dive2.ending_cns_percent - (dive2.starting_cns_percent + dive2.dive_cns_percent))
+                .abs()
+                < 1e-6
+        );
+        // Daily OTU accumulates directly across dives.
+        assert!((dive2.starting_otu - dive1.ending_otu).abs() < 1e-6);
+        assert!((result.total_daily_otu - dive2.ending_otu).abs() < 1e-6);
+        assert!((result.total_surface_interval_min - 90.0).abs() < 1e-6);
+
+        // Day gas totals equal the sum of individual dive gas totals.
+        let day_total_gas = result
+            .total_surface_volume_liter
+            .expect("OC repetitive day gas volume");
+        let sum_dives = dive1
+            .plan
+            .gas_volume_plan
+            .as_ref()
+            .expect("dive 1 gas")
+            .total_surface_volume_liter
+            + dive2
+                .plan
+                .gas_volume_plan
+                .as_ref()
+                .expect("dive 2 gas")
+                .total_surface_volume_liter;
+        assert!((day_total_gas - sum_dives).abs() < 1e-6);
+    }
+
+    #[test]
+    fn repetitive_trimix_dive_carries_residual_helium_across_surface_interval() {
+        let mut config = default_configuration();
+        config
+            .gas_rack
+            .push(crate::engine::test_support::trimix_18_45_bottom_gas());
+        config.gas_rack.push(ean50_deco_gas());
+        let trimix_id = config.gas_rack[1].id.clone();
+        let result = calculate_repetitive_plan(RepetitiveDivePlanRequest {
+            configuration: config,
+            dives: vec![
+                RepetitiveDiveInput {
+                    surface_interval_min: None,
+                    dive_profile: SquareDiveProfileInput {
+                        target_depth_meter: 55.0,
+                        bottom_time_min: 15.0,
+                        gas_id: trimix_id,
+                        segments: None,
+                    },
+                },
+                RepetitiveDiveInput {
+                    surface_interval_min: Some(60.0),
+                    dive_profile: SquareDiveProfileInput {
+                        target_depth_meter: 24.0,
+                        bottom_time_min: 20.0,
+                        gas_id: "cyl_default_01".to_string(),
+                        segments: None,
+                    },
+                },
+            ],
+        })
+        .expect("trimix + air repetitive day");
+
+        let dive2_start = &result.dives[1].plan.tissue_snapshots[0];
+        assert!(
+            dive2_start.compartments.iter().any(|c| c.helium_bar > 0.01),
+            "residual helium should persist into Dive 2 after a 60 min surface interval"
+        );
+    }
+
+    #[test]
+    fn repetitive_plan_rejects_empty_dives_and_invalid_surface_intervals() {
+        let empty = calculate_repetitive_plan(RepetitiveDivePlanRequest {
+            configuration: default_configuration(),
+            dives: Vec::new(),
+        });
+        assert!(empty.is_err());
+
+        let missing_si = calculate_repetitive_plan(RepetitiveDivePlanRequest {
+            configuration: default_configuration(),
+            dives: vec![
+                RepetitiveDiveInput {
+                    surface_interval_min: None,
+                    dive_profile: default_request().dive_profile,
+                },
+                RepetitiveDiveInput {
+                    surface_interval_min: None,
+                    dive_profile: default_request().dive_profile,
+                },
+            ],
+        });
+        assert!(missing_si
+            .expect_err("Dive 2 without SI should fail")
+            .to_string()
+            .contains("surface interval greater than 0"));
     }
 }

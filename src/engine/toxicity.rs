@@ -18,6 +18,9 @@ const CNS_LIMIT_TABLE: [(f64, f64); 11] = [
 /// Standard single-day pulmonary oxygen toxicity exposure limit (`850 OTU`).
 pub const OTU_ONE_DAY_LIMIT: f64 = 850.0;
 
+/// Standard NOAA CNS oxygen toxicity surface-interval half-time in minutes (`90 min`).
+pub const CNS_SURFACE_HALF_TIME_MIN: f64 = 90.0;
+
 /// Oxygen toxicity dose accrued during a single runtime event.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OxygenToxicityPoint {
@@ -77,6 +80,18 @@ fn interpolated_cns_limit_min(oxygen_bar: f64) -> f64 {
     // limit = 45.0 * (45.0 / 120.0)^((pO2 - 1.6) / 0.1)
     let ratio = 45.0_f64 / 120.0_f64;
     45.0 * ratio.powf((oxygen_bar - 1.6) / 0.1)
+}
+
+/// Applies standard NOAA exponential CNS% decay over a surface interval (90-minute half-time).
+pub fn decay_cns_percent_for_surface_interval(cns_percent: f64, surface_interval_min: f64) -> f64 {
+    if !cns_percent.is_finite() || cns_percent <= 0.0 {
+        return 0.0;
+    }
+    if !surface_interval_min.is_finite() || surface_interval_min <= 0.0 {
+        return cns_percent;
+    }
+
+    cns_percent * 0.5_f64.powf(surface_interval_min / CNS_SURFACE_HALF_TIME_MIN)
 }
 
 /// Calculates Central Nervous System (CNS) toxicity percentage for a constant pO2 exposure duration.

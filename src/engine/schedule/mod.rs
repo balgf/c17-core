@@ -6,10 +6,14 @@ pub use types::{
 };
 
 use super::ceiling::tissue_ceiling;
+#[cfg(test)]
+use super::gas::surface_air_inspired_pressures;
 use super::gas::{gas_po2_at_depth_bar, modeled_inspired_inert_gas_pressures, selected_gas};
 use super::helpers::{segment_duration_min, tissues_allow_depth};
 use super::runtime::{self, RuntimeEvent, RuntimeProfileSegment};
 use super::settings::{GasRackEntry, GasUsageType, GlobalSettings, RebreatherMode};
+#[cfg(test)]
+use super::tissue::surface_equilibrium;
 use super::tissue::{update_constant_depth, update_modeled_linear_depth, TissueState};
 use direct_ascent::direct_ascent_runtime;
 
@@ -55,11 +59,26 @@ pub fn plan_profile_ascent(
         .map(|planned_ascent| planned_ascent.ascent_schedule)
 }
 
+#[cfg(test)]
 pub fn plan_profile_ascent_with_runtime(
     configuration: &GlobalSettings,
     segments: &[DiveProfileSegment],
 ) -> Option<PlannedProfileAscent> {
-    let loaded_profile = load_profile_runtime(configuration, segments)?;
+    let surface_inspired = surface_air_inspired_pressures(&configuration.environment);
+    plan_profile_ascent_from_tissues_with_runtime(
+        configuration,
+        segments,
+        surface_equilibrium(surface_inspired),
+    )
+}
+
+pub(crate) fn plan_profile_ascent_from_tissues_with_runtime(
+    configuration: &GlobalSettings,
+    segments: &[DiveProfileSegment],
+    initial_tissues: TissueState,
+) -> Option<PlannedProfileAscent> {
+    let loaded_profile =
+        load_profile_runtime_from_tissues(configuration, segments, initial_tissues)?;
 
     plan_ascent_from_tissues_with_runtime(
         loaded_profile.tissues,
@@ -138,9 +157,23 @@ fn load_profile_tissues<'a>(
     ))
 }
 
+#[cfg(test)]
 fn load_profile_runtime<'a>(
     configuration: &'a GlobalSettings,
     segments: &[DiveProfileSegment],
+) -> Option<LoadedProfileRuntime<'a>> {
+    let surface_inspired = surface_air_inspired_pressures(&configuration.environment);
+    load_profile_runtime_from_tissues(
+        configuration,
+        segments,
+        surface_equilibrium(surface_inspired),
+    )
+}
+
+fn load_profile_runtime_from_tissues<'a>(
+    configuration: &'a GlobalSettings,
+    segments: &[DiveProfileSegment],
+    initial_tissues: TissueState,
 ) -> Option<LoadedProfileRuntime<'a>> {
     let runtime_segments = segments
         .iter()
@@ -150,8 +183,16 @@ fn load_profile_runtime<'a>(
             gas_id: segment.gas_id.clone(),
         })
         .collect::<Vec<_>>();
-    let profile_runtime = runtime::build_profile_runtime(configuration, &runtime_segments)?;
-    let tissues = runtime::apply_profile_runtime(configuration, &profile_runtime)?;
+    let profile_runtime = runtime::build_profile_runtime_from_tissues(
+        configuration,
+        &runtime_segments,
+        initial_tissues,
+    )?;
+    let tissues = runtime::apply_profile_runtime_from_tissues(
+        configuration,
+        &profile_runtime,
+        initial_tissues,
+    )?;
     let final_gas = selected_gas(configuration, &profile_runtime.final_gas_id)?;
 
     Some(LoadedProfileRuntime {

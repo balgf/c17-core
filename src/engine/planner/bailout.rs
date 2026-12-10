@@ -4,6 +4,7 @@ use super::super::gas_volume::calculate_bailout_gas_volume_plan;
 use super::super::runtime::{self, RuntimeProfileSegment};
 use super::super::schedule::{self, DiveProfileSegment};
 use super::super::settings::{GasRackEntry, GasUsageType, GlobalSettings, RebreatherMode};
+use super::super::tissue::TissueState;
 use super::BailoutPlanResult;
 
 const DEPTH_TOLERANCE_METER: f64 = 1e-9;
@@ -27,9 +28,10 @@ pub(super) fn validate_setup(
     Ok(())
 }
 
-pub(super) fn calculate_deepest_point_track(
+pub(super) fn calculate_deepest_point_track_from_tissues(
     configuration: &GlobalSettings,
     profile_segments: &[DiveProfileSegment],
+    initial_tissues: TissueState,
 ) -> Result<Option<BailoutPlanResult>, PlanError> {
     if !matches!(configuration.rebreather_setup.mode, RebreatherMode::Ccr)
         || !configuration.gas_rack.iter().any(|gas| gas.is_bailout)
@@ -50,10 +52,18 @@ pub(super) fn calculate_deepest_point_track(
             gas_id: segment.gas_id.clone(),
         })
         .collect::<Vec<_>>();
-    let trigger_runtime = runtime::build_profile_runtime(configuration, &runtime_segments)
-        .ok_or_else(|| "Unable to build the CCR bailout trigger runtime.".to_string())?;
-    let trigger_tissues = runtime::apply_profile_runtime(configuration, &trigger_runtime)
-        .ok_or_else(|| "Unable to calculate tissues at the CCR bailout trigger.".to_string())?;
+    let trigger_runtime = runtime::build_profile_runtime_from_tissues(
+        configuration,
+        &runtime_segments,
+        initial_tissues,
+    )
+    .ok_or_else(|| "Unable to build the CCR bailout trigger runtime.".to_string())?;
+    let trigger_tissues = runtime::apply_profile_runtime_from_tissues(
+        configuration,
+        &trigger_runtime,
+        initial_tissues,
+    )
+    .ok_or_else(|| "Unable to calculate tissues at the CCR bailout trigger.".to_string())?;
     let trigger_runtime_min = runtime::total_runtime_min(&trigger_runtime.events);
     let trigger_depth_meter = trigger_runtime.final_depth_meter;
     let trigger_diluent_gas_id = trigger_runtime.final_gas_id;

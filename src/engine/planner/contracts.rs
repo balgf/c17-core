@@ -186,3 +186,70 @@ pub struct DivePlanResult {
     /// Advisory operational and model-boundary warnings (e.g., ICD screening, CCR guardrails, equilibration notices).
     pub warnings: Vec<String>,
 }
+
+/// One dive entry in a multi-dive repetitive day schedule.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepetitiveDiveInput {
+    /// Surface interval in minutes breathing ambient air before this dive (`None` for Dive 1; `> 0` for Dive 2+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_interval_min: Option<f64>,
+    /// Bottom profile (single level or multi-level segments) for this dive.
+    pub dive_profile: SquareDiveProfileInput,
+}
+
+/// Complete input contract for [`crate::calculate_repetitive_plan`].
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepetitiveDivePlanRequest {
+    /// Shared environment, conservatism, rates, RMV, CCR, and gas-rack settings across the dive day.
+    pub configuration: GlobalSettings,
+    /// Ordered list of one or more successive dives in the day.
+    pub dives: Vec<RepetitiveDiveInput>,
+}
+
+/// Calculated decompression, toxicity, and volume output for one dive in a repetitive day series.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepetitiveDiveOutput {
+    /// One-based chronological dive number (`1`, `2`, `3`, ...).
+    pub dive_number: usize,
+    /// Surface interval in minutes preceding this dive (`0.0` for Dive 1).
+    pub surface_interval_before_min: f64,
+    /// Residual CNS% carried into the start of this dive after NOAA 90-minute surface decay.
+    pub starting_cns_percent: f64,
+    /// CNS% accrued during this dive alone.
+    pub dive_cns_percent: f64,
+    /// Cumulative CNS% upon surfacing from this dive.
+    pub ending_cns_percent: f64,
+    /// Cumulative daily pulmonary OTU accrued prior to this dive.
+    pub starting_otu: f64,
+    /// Pulmonary OTU accrued during this dive alone.
+    pub dive_otu: f64,
+    /// Cumulative daily pulmonary OTU upon surfacing from this dive.
+    pub ending_otu: f64,
+    /// Complete decompression plan result starting from the post-SI 16-compartment tissue state.
+    pub plan: DivePlanResult,
+}
+
+/// Aggregated multi-dive repetitive day calculation returned by [`crate::calculate_repetitive_plan`].
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepetitiveDivePlanResult {
+    /// Chronological per-dive calculation results.
+    pub dives: Vec<RepetitiveDiveOutput>,
+    /// Sum of individual dive runtimes in minutes (excluding surface intervals).
+    pub total_dive_runtime_min: f64,
+    /// Sum of all surface intervals between dives in minutes.
+    pub total_surface_interval_min: f64,
+    /// Peak ending CNS% reached across all dives in the day.
+    pub peak_cns_percent: f64,
+    /// Total cumulative pulmonary OTU accrued across all dives in the day.
+    pub total_daily_otu: f64,
+    /// Aggregated open-circuit gas totals across all dives in the day (when OC RMV is configured).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_gas_totals: Option<Vec<GasVolumeTotal>>,
+    /// Total surface-equivalent open-circuit gas required across the entire day in liters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_surface_volume_liter: Option<f64>,
+}
