@@ -48,9 +48,23 @@ pub fn surface_interval_offgas(
 }
 
 /// Reconstructs a 16-compartment [`TissueState`] from a serialized [`TissueSnapshot`].
+///
+/// Returns `None` if `snapshot` does not contain exactly 16 ordered compartments (`1..=16`)
+/// with finite, non-negative nitrogen and helium tensions.
 pub fn tissue_state_from_snapshot(snapshot: &TissueSnapshot) -> Option<TissueState> {
     if snapshot.compartments.len() != COMPARTMENT_COUNT {
         return None;
+    }
+
+    for (index, compartment) in snapshot.compartments.iter().enumerate() {
+        if compartment.compartment_number != index + 1
+            || !compartment.nitrogen_bar.is_finite()
+            || compartment.nitrogen_bar < 0.0
+            || !compartment.helium_bar.is_finite()
+            || compartment.helium_bar < 0.0
+        {
+            return None;
+        }
     }
 
     let compartments = std::array::from_fn(|index| TissueCompartment {
@@ -289,6 +303,8 @@ mod tests {
             max_operating_depth_meter: 54.0,
             is_diluent: true,
             is_bailout: false,
+            tank_volume_liter: None,
+            start_pressure_bar: None,
         }
     }
 
@@ -304,6 +320,8 @@ mod tests {
             max_operating_depth_meter: 80.0,
             is_diluent: true,
             is_bailout: false,
+            tank_volume_liter: None,
+            start_pressure_bar: None,
         }
     }
 

@@ -159,6 +159,7 @@ fn build_validation_planner_output(result: &DivePlanResult) -> Value {
         "runtimeExposures": &result.runtime_exposures,
         "runtimeTimelineCeilingAudit": build_runtime_timeline_ceiling_audit(result),
         "gasVolumePlan": &result.gas_volume_plan,
+        "turnPressurePlan": &result.turn_pressure_plan,
         "bailoutPlan": &result.bailout_plan,
         "tissueCheckpoints": result
             .tissue_snapshots
@@ -379,6 +380,7 @@ mod tests {
             oc_packet["validationBoundary"]["icdTissueSaturationModeling"],
             "not-implemented"
         );
+        assert!(oc_packet["c17PlannerOutput"]["turnPressurePlan"].is_object());
 
         request.configuration.rebreather_setup.mode = RebreatherMode::Ccr;
         request.configuration.gas_rack[0].is_bailout = true;
@@ -413,6 +415,7 @@ mod tests {
             true
         );
         assert!(ccr_packet["c17PlannerOutput"]["bailoutPlan"].is_object());
+        assert!(ccr_packet["c17PlannerOutput"]["turnPressurePlan"].is_null());
 
         request
             .configuration

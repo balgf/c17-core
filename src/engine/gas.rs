@@ -426,6 +426,8 @@ mod tests {
             max_operating_depth_meter: 77.0,
             is_diluent: true,
             is_bailout: false,
+            tank_volume_liter: None,
+            start_pressure_bar: None,
         }
     }
 

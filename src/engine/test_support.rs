@@ -16,6 +16,8 @@ pub fn ean50_deco_gas() -> GasRackEntry {
         max_operating_depth_meter: 21.0,
         is_diluent: false,
         is_bailout: false,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 
@@ -31,6 +33,8 @@ pub fn trimix_12_65_bottom_gas() -> GasRackEntry {
         max_operating_depth_meter: 70.0,
         is_diluent: true,
         is_bailout: false,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 
@@ -46,6 +50,8 @@ pub fn trimix_18_45_bailout_gas() -> GasRackEntry {
         max_operating_depth_meter: 65.0,
         is_diluent: false,
         is_bailout: true,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 
@@ -61,6 +67,8 @@ pub fn ean50_bailout_gas() -> GasRackEntry {
         max_operating_depth_meter: 21.0,
         is_diluent: false,
         is_bailout: true,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 
@@ -76,6 +84,8 @@ pub fn oxygen_deco_gas() -> GasRackEntry {
         max_operating_depth_meter: 6.0,
         is_diluent: false,
         is_bailout: false,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 
@@ -91,6 +101,8 @@ pub fn ean32_travel_gas() -> GasRackEntry {
         max_operating_depth_meter: 30.0,
         is_diluent: false,
         is_bailout: false,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 
@@ -106,6 +118,8 @@ pub fn trimix_18_45_bottom_gas() -> GasRackEntry {
         max_operating_depth_meter: 65.0,
         is_diluent: true,
         is_bailout: false,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 
@@ -121,6 +135,8 @@ pub fn trimix_10_50_bottom_gas() -> GasRackEntry {
         max_operating_depth_meter: 100.0,
         is_diluent: true,
         is_bailout: false,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 
@@ -136,6 +152,8 @@ pub fn trimix_21_35_travel_gas() -> GasRackEntry {
         max_operating_depth_meter: 50.0,
         is_diluent: false,
         is_bailout: false,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 
@@ -151,6 +169,8 @@ pub fn oxygen_bailout_gas() -> GasRackEntry {
         max_operating_depth_meter: 6.0,
         is_diluent: false,
         is_bailout: true,
+        tank_volume_liter: None,
+        start_pressure_bar: None,
     }
 }
 

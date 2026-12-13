@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::super::runtime::{RuntimeEvent, RuntimeExposure, TissueSnapshot};
 use super::super::schedule::AscentSchedule;
-use super::super::settings::GlobalSettings;
+use super::super::settings::{GlobalSettings, TurnPressureRule};
 use super::super::units::MetricBaseUnits;
 
 /// Complete input contract for [`crate::calculate_plan`] and [`crate::validate_plan_request`].
@@ -129,6 +129,116 @@ pub struct GasVolumeEvent {
     pub surface_volume_liter: f64,
 }
 
+/// Gas adequacy status for a configured cylinder after accounting for consumption and reserves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GasAdequacyStatus {
+    /// Ending pressure remains at or above the effective reserve threshold.
+    Sufficient,
+    /// Tank covers planned dive consumption (`end > 0`), but dips below the effective reserve threshold.
+    BelowReserve,
+    /// Planned consumption exceeds total starting cylinder gas (`end <= 0`).
+    Insufficient,
+}
+
+/// Which gas-management constraint produced the governing (most conservative) turn pressure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnPressureDriver {
+    /// The selected pressure-fraction rule (Thirds, Fourths, or Sixths) governs.
+    FractionRule,
+    /// Minimum Gas (Rock Bottom) reserve requires a higher (more conservative) turn pressure.
+    MinimumGas,
+    /// The configured hard reserve floor (`reserve_floor_bar`) requires a higher turn pressure.
+    ReserveFloor,
+}
+
+/// Optional cylinder pressure accounting attached to a [`GasVolumeTotal`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GasCylinderAccounting {
+    /// Physical internal water volume of the cylinder(s) in liters, if configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tank_volume_liter: Option<f64>,
+    /// Starting cylinder fill pressure in bar, if configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_pressure_bar: Option<f64>,
+    /// Total starting surface-equivalent gas available (`tank_volume * start_pressure`) in liters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_gas_volume_liter: Option<f64>,
+    /// Projected pressure drop (`required_volume / tank_volume`) in bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consumed_pressure_bar: Option<f64>,
+    /// Projected surfacing cylinder pressure (`start_pressure - consumed_pressure`) in bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ending_pressure_bar: Option<f64>,
+    /// Reserve pressure threshold evaluated for this cylinder in bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserve_pressure_bar: Option<f64>,
+    /// Adequacy classification when both tank volume and start pressure are configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adequacy_status: Option<GasAdequacyStatus>,
+}
+
+/// Open-circuit turn pressure and Minimum Gas (Rock Bottom) reserve calculation for the primary bottom gas.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnPressurePlan {
+    /// Identifier of the primary bottom gas evaluated.
+    pub bottom_gas_id: String,
+    /// Maximum profile depth in meters used as the Minimum Gas emergency anchor.
+    pub anchor_depth_meter: f64,
+    /// Target depth in meters of the Minimum Gas ascent (deepest switch depth or `0.0` surface).
+    pub ascent_target_depth_meter: f64,
+    /// Configured turn pressure rule.
+    pub rule: TurnPressureRule,
+    /// Configured hard reserve floor in bar.
+    pub reserve_floor_bar: f64,
+    /// Configured physical internal tank volume in liters, if provided.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tank_volume_liter: Option<f64>,
+    /// Configured starting fill pressure in bar, if provided.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_pressure_bar: Option<f64>,
+    /// Emergency RMV (`bottom_rmv * min_gas_rmv_multiplier`) in `L/min`, if bottom RMV is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emergency_rmv_liter_per_min: Option<f64>,
+    /// Problem-solving stabilization duration at anchor depth in minutes.
+    pub problem_solving_min: f64,
+    /// Minimum Gas surface-equivalent volume in liters, if bottom RMV is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_gas_volume_liter: Option<f64>,
+    /// Minimum Gas converted to cylinder pressure in bar, if bottom RMV and tank volume are configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_gas_pressure_bar: Option<f64>,
+    /// Effective reserve pressure (`max(minimum_gas_pressure_bar, reserve_floor_bar)`) in bar.
+    pub effective_reserve_bar: f64,
+    /// Turn pressure from the selected fraction rule (`2/3`, `3/4`, or `5/6` of start pressure), if applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fraction_turn_pressure_bar: Option<f64>,
+    /// Turn pressure from half of usable gas above effective reserve, if start pressure is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_gas_turn_pressure_bar: Option<f64>,
+    /// Governing (most conservative / highest) turn pressure in bar, if start pressure is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub governing_turn_pressure_bar: Option<f64>,
+    /// Which constraint produced [`Self::governing_turn_pressure_bar`], if calculated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub governing_driver: Option<TurnPressureDriver>,
+    /// Usable gas pressure above effective reserve (`max(0, start - effective_reserve)`) in bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usable_pressure_bar: Option<f64>,
+    /// Planned bottom-gas pressure drop across the entire dive in bar, if RMV and tank volume are configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_consumed_pressure_bar: Option<f64>,
+    /// Projected surfacing bottom-gas pressure in bar, if RMV, tank volume, and start pressure are configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_ending_pressure_bar: Option<f64>,
+    /// Adequacy classification for the primary bottom cylinder, if RMV, tank volume, and start pressure are configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adequacy_status: Option<GasAdequacyStatus>,
+}
+
 /// Total surface-equivalent open-circuit gas volume aggregated for one cylinder gas.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,6 +247,9 @@ pub struct GasVolumeTotal {
     pub gas_id: String,
     /// Cumulative surface-equivalent volume required in liters.
     pub surface_volume_liter: f64,
+    /// Optional cylinder pressure accounting when tank volume and/or starting pressure are configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cylinder: Option<GasCylinderAccounting>,
 }
 
 /// Open-circuit gas consumption summary across the full modeled dive timeline.
@@ -180,6 +293,9 @@ pub struct DivePlanResult {
     /// Optional surface-equivalent open-circuit gas consumption projection (populated in OC mode when RMV is configured).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gas_volume_plan: Option<GasVolumePlan>,
+    /// Optional open-circuit turn pressure and Minimum Gas reserve summary for the primary bottom gas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_pressure_plan: Option<TurnPressurePlan>,
     /// Optional parallel open-circuit emergency bailout plan (populated in CCR mode when bailout gases are designated).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bailout_plan: Option<BailoutPlanResult>,

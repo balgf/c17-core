@@ -496,6 +496,22 @@ pub(crate) fn total_runtime_min(events: &[RuntimeEvent]) -> f64 {
     events.iter().map(event_duration_min).sum()
 }
 
+pub(crate) fn post_bottom_events(events: &[RuntimeEvent]) -> &[RuntimeEvent] {
+    let last_bottom_index = events.iter().rposition(|event| {
+        matches!(
+            event.kind(),
+            RuntimeEventKind::Descent
+                | RuntimeEventKind::ConstantDepthSegment
+                | RuntimeEventKind::ProfileTransition
+        )
+    });
+
+    match last_bottom_index {
+        Some(index) => &events[index + 1..],
+        None => events,
+    }
+}
+
 pub fn build_runtime_exposures(
     configuration: &GlobalSettings,
     events: &[RuntimeEvent],
@@ -1297,6 +1313,8 @@ mod tests {
             max_operating_depth_meter: 30.0,
             is_diluent: false,
             is_bailout: false,
+            tank_volume_liter: None,
+            start_pressure_bar: None,
         });
         let destination_gas = selected_gas(&configuration, "cyl_default_01")
             .expect("destination gas should be present");

@@ -16,7 +16,7 @@ pub struct GlobalSettings {
     pub gas_thresholds: GasThresholdSettings,
     /// Open-circuit vs. fixed-setpoint CCR breathing configuration.
     pub rebreather_setup: RebreatherSettings,
-    /// Additional planner behavior flags (ICD screening and optional bailout RMV).
+    /// Additional planner behavior flags, RMV rates, turn-pressure rules, and contingency preferences.
     pub planner_setup: PlannerSettings,
     /// Configured open-circuit cylinders or CCR diluent/bailout gases.
     pub gas_rack: Vec<GasRackEntry>,
@@ -192,6 +192,95 @@ pub struct CcrOptions {
     pub gasplot_fraction: f64,
 }
 
+/// Gas management rule used to compute open-circuit turn pressure.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnPressureRule {
+    /// Classic rule of thirds: turn after consuming one-third of starting pressure (`2/3` remaining).
+    #[default]
+    RuleOfThirds,
+    /// Conservative rule of fourths: turn after consuming one-fourth of starting pressure (`3/4` remaining).
+    RuleOfFourths,
+    /// Overhead/deep rule of sixths: turn after consuming one-sixth of starting pressure (`5/6` remaining).
+    RuleOfSixths,
+    /// Turn at half of usable gas above the effective Minimum Gas / reserve floor.
+    MinimumGasOnly,
+}
+
+impl TurnPressureRule {
+    /// Returns the fraction of starting pressure remaining at turn under a pure pressure-fraction rule,
+    /// or `None` when [`Self::MinimumGasOnly`] is selected.
+    pub const fn remaining_fraction(self) -> Option<f64> {
+        match self {
+            Self::RuleOfThirds => Some(2.0 / 3.0),
+            Self::RuleOfFourths => Some(3.0 / 4.0),
+            Self::RuleOfSixths => Some(5.0 / 6.0),
+            Self::MinimumGasOnly => None,
+        }
+    }
+
+    /// Returns a concise human-readable label for this turn pressure rule.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RuleOfThirds => "Thirds (1/3)",
+            Self::RuleOfFourths => "Fourths (1/4)",
+            Self::RuleOfSixths => "Sixths (1/6)",
+            Self::MinimumGasOnly => "Min Gas only",
+        }
+    }
+}
+
+/// Configuration for open-circuit turn pressure and Minimum Gas (Rock Bottom) reserves.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TurnPressureSettings {
+    /// Gas-management rule governing turn pressure alongside Minimum Gas.
+    pub rule: TurnPressureRule,
+    /// Hard minimum reserve pressure floor in bar (default `50.0` bar).
+    pub reserve_floor_bar: f64,
+    /// Multiplier applied to bottom RMV for emergency Minimum Gas calculation (default `2.0` for 2-diver sharing).
+    pub min_gas_rmv_multiplier: f64,
+    /// Problem-solving stabilization duration at anchor depth in minutes (default `1.0`).
+    pub min_gas_problem_solving_min: f64,
+}
+
+impl Default for TurnPressureSettings {
+    fn default() -> Self {
+        Self {
+            rule: TurnPressureRule::RuleOfThirds,
+            reserve_floor_bar: 50.0,
+            min_gas_rmv_multiplier: 2.0,
+            min_gas_problem_solving_min: 1.0,
+        }
+    }
+}
+
+/// Configuration for automatic What-If overrun and Lost Gas contingency schedules.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContingencySettings {
+    /// Extra bottom duration added for time-exceeded contingencies in minutes (default `3.0`).
+    pub extra_time_min: f64,
+    /// Extra depth added for depth-exceeded contingencies in meters (default `5.0`).
+    pub extra_depth_meter: f64,
+    /// Master toggle for auto-generating open-circuit Lost Gas schedules (one per configured OC deco gas).
+    pub include_lost_gas: bool,
+    /// Whether to also generate a combined Lost All Deco schedule when `include_lost_gas` is `true`
+    /// and multiple OC deco gases are configured.
+    pub include_lost_all_deco: bool,
+}
+
+impl Default for ContingencySettings {
+    fn default() -> Self {
+        Self {
+            extra_time_min: 3.0,
+            extra_depth_meter: 5.0,
+            include_lost_gas: true,
+            include_lost_all_deco: true,
+        }
+    }
+}
+
 /// Additional decompression planner toggles and optional RMV gas-consumption rates.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -208,6 +297,12 @@ pub struct PlannerSettings {
     /// Optional open-circuit bailout respiratory minute volume (`L/min` surface-equivalent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bailout_rmv_liter_per_min: Option<f64>,
+    /// Open-circuit turn pressure and Minimum Gas (Rock Bottom) reserve rules.
+    #[serde(default)]
+    pub turn_pressure: TurnPressureSettings,
+    /// What-If overrun and Lost Gas contingency schedule preferences.
+    #[serde(default)]
+    pub contingencies: ContingencySettings,
 }
 
 /// A breathing gas mixture entry in the diver's gas rack.
@@ -234,6 +329,12 @@ pub struct GasRackEntry {
     pub is_diluent: bool,
     /// Whether this mixture is designated as an eligible CCR open-circuit bailout cylinder.
     pub is_bailout: bool,
+    /// Optional physical internal cylinder water volume in liters (e.g., `12.0` single, `24.0` twins, `11.1` AL80).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tank_volume_liter: Option<f64>,
+    /// Optional starting cylinder fill pressure in bar (e.g., `200.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_pressure_bar: Option<f64>,
 }
 
 /// Functional role of a cylinder in open-circuit dive planning.
@@ -302,6 +403,8 @@ pub fn default_global_settings() -> GlobalSettings {
             bottom_rmv_liter_per_min: Some(20.0),
             deco_rmv_liter_per_min: Some(15.0),
             bailout_rmv_liter_per_min: None,
+            turn_pressure: TurnPressureSettings::default(),
+            contingencies: ContingencySettings::default(),
         },
         gas_rack: vec![GasRackEntry {
             id: "cyl_default_01".to_string(),
@@ -314,6 +417,8 @@ pub fn default_global_settings() -> GlobalSettings {
             max_operating_depth_meter: 54.0,
             is_diluent: true,
             is_bailout: false,
+            tank_volume_liter: None,
+            start_pressure_bar: None,
         }],
     }
 }
@@ -362,5 +467,28 @@ mod tests {
             serde_json::to_value(AltitudeMode::Elevation).unwrap(),
             "elevation"
         );
+    }
+
+    #[test]
+    fn deserializes_legacy_planner_and_gas_settings_without_cylinder_or_contingency_fields() {
+        let mut serialized = serde_json::to_value(default_global_settings()).unwrap();
+        let planner = serialized["plannerSetup"].as_object_mut().unwrap();
+        planner.remove("turnPressure");
+        planner.remove("contingencies");
+        let gas = serialized["gasRack"][0].as_object_mut().unwrap();
+        gas.remove("tankVolumeLiter");
+        gas.remove("startPressureBar");
+
+        let restored: GlobalSettings = serde_json::from_value(serialized).unwrap();
+        assert_eq!(
+            restored.planner_setup.turn_pressure,
+            TurnPressureSettings::default()
+        );
+        assert_eq!(
+            restored.planner_setup.contingencies,
+            ContingencySettings::default()
+        );
+        assert!(restored.gas_rack[0].tank_volume_liter.is_none());
+        assert!(restored.gas_rack[0].start_pressure_bar.is_none());
     }
 }

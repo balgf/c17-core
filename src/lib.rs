@@ -49,10 +49,17 @@
 //! ## Core Entrypoints
 //!
 //! - [`calculate_plan`]: Main decompression engine entrypoint; produces schedules, ceiling tracks,
-//!   tissue snapshots, oxygen exposure rows, and optional CCR bailout schedules.
-//! - [`validate_plan_request`]: Pre-calculation validator ensuring all physiological, gas-fraction,
-//!   and mathematical bounds are satisfied.
+//!   tissue snapshots, oxygen exposure rows, open-circuit gas volume / turn-pressure summaries,
+//!   and optional CCR bailout schedules.
+//! - [`calculate_repetitive_plan`]: Multi-dive repetitive day calculator carrying 16-compartment
+//!   residual N₂/He loading, NOAA 90-minute CNS% decay, and cumulative daily OTU across surface intervals.
+//! - [`calculate_contingencies`], [`calculate_contingencies_from_snapshot`], and
+//!   [`calculate_repetitive_dive_contingencies`]: What-If depth/time overrun and open-circuit Lost Gas
+//!   contingency schedule generators.
+//! - [`validate_plan_request`] and [`validate_repetitive_plan_request`]: Pre-calculation validators
+//!   ensuring all physiological, gas-fraction, and mathematical bounds are satisfied.
 
+#![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod engine;
@@ -72,12 +79,15 @@ pub use engine::gas::{
     min_operating_depth_meter_for_po2,
 };
 pub use engine::planner::{
-    calculate_plan, calculate_repetitive_plan, validate_plan_request,
+    calculate_contingencies, calculate_contingencies_from_snapshot, calculate_plan,
+    calculate_repetitive_dive_contingencies, calculate_repetitive_plan, validate_plan_request,
     validate_repetitive_plan_request, BailoutGasVolumeEvent, BailoutGasVolumePlan,
-    BailoutGasVolumeTotal, BailoutPlanResult, DivePlanRequest, DivePlanResult,
-    DiveProfileSegmentInput, GasVolumeEvent, GasVolumePlan, GasVolumeTotal, RepetitiveDiveInput,
+    BailoutGasVolumeTotal, BailoutPlanResult, ContingencyCalculatedPlan, ContingencyCategory,
+    ContingencyOutcome, ContingencyPlanResult, ContingencyScenarioKind, ContingencyScenarioResult,
+    DivePlanRequest, DivePlanResult, DiveProfileSegmentInput, GasAdequacyStatus,
+    GasCylinderAccounting, GasVolumeEvent, GasVolumePlan, GasVolumeTotal, RepetitiveDiveInput,
     RepetitiveDiveOutput, RepetitiveDivePlanRequest, RepetitiveDivePlanResult,
-    SquareDiveProfileInput,
+    SquareDiveProfileInput, TurnPressureDriver, TurnPressurePlan,
 };
 pub use engine::runtime::{
     RuntimeEvent, RuntimeEventKind, RuntimeExposure, RuntimeSetpointPoint,
@@ -86,8 +96,9 @@ pub use engine::runtime::{
 pub use engine::schedule::{AscentSchedule, DecompressionStop, GasSwitchEvent};
 pub use engine::settings::{
     default_global_settings, AltitudeMode, AscentProfileSettings, CcrOptions, ConservatismSettings,
-    EnvironmentSettings, GasRackEntry, GasThresholdSettings, GasUsageType, GlobalSettings,
-    PlannerSettings, RateSettings, RebreatherMode, RebreatherSettings,
+    ContingencySettings, EnvironmentSettings, GasRackEntry, GasThresholdSettings, GasUsageType,
+    GlobalSettings, PlannerSettings, RateSettings, RebreatherMode, RebreatherSettings,
+    TurnPressureRule, TurnPressureSettings,
 };
 pub use engine::toxicity::{
     build_oxygen_toxicity_projection, cns_percent_for_exposure, cns_percent_for_linear_exposure,

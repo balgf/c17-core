@@ -1,18 +1,27 @@
 mod bailout;
+mod contingency;
 mod contracts;
 
 pub use super::error::PlanError;
+pub use contingency::{
+    calculate_contingencies, calculate_contingencies_from_snapshot,
+    calculate_repetitive_dive_contingencies, ContingencyCalculatedPlan, ContingencyCategory,
+    ContingencyOutcome, ContingencyPlanResult, ContingencyScenarioKind, ContingencyScenarioResult,
+};
 pub use contracts::{
     BailoutGasVolumeEvent, BailoutGasVolumePlan, BailoutGasVolumeTotal, BailoutPlanResult,
-    DivePlanRequest, DivePlanResult, DiveProfileSegmentInput, GasVolumeEvent, GasVolumePlan,
-    GasVolumeTotal, RepetitiveDiveInput, RepetitiveDiveOutput, RepetitiveDivePlanRequest,
-    RepetitiveDivePlanResult, SquareDiveProfileInput,
+    DivePlanRequest, DivePlanResult, DiveProfileSegmentInput, GasAdequacyStatus,
+    GasCylinderAccounting, GasVolumeEvent, GasVolumePlan, GasVolumeTotal, RepetitiveDiveInput,
+    RepetitiveDiveOutput, RepetitiveDivePlanRequest, RepetitiveDivePlanResult,
+    SquareDiveProfileInput, TurnPressureDriver, TurnPressurePlan,
 };
 
 use super::algorithm::buhlmann;
 use super::environment::standard_surface_pressure_bar;
 use super::gas::{gas_po2_at_depth_bar, surface_air_inspired_pressures};
-use super::gas_volume::calculate_oc_gas_volume_plan;
+use super::gas_volume::{
+    attach_cylinder_accounting, calculate_oc_gas_volume_plan, calculate_oc_turn_pressure_plan,
+};
 use super::icd;
 use super::ndl;
 use super::runtime::{self, RuntimeEvent, RuntimeProfileSegment};
@@ -126,7 +135,11 @@ pub fn calculate_repetitive_plan(
                 {
                     existing.surface_volume_liter += total.surface_volume_liter;
                 } else {
-                    rolled_gas_totals.push(total.clone());
+                    rolled_gas_totals.push(GasVolumeTotal {
+                        gas_id: total.gas_id.clone(),
+                        surface_volume_liter: total.surface_volume_liter,
+                        cylinder: None,
+                    });
                 }
             }
         }
@@ -353,7 +366,7 @@ fn calculate_plan_from_tissues(
         }
     }
 
-    let gas_volume_plan = if matches!(configuration.rebreather_setup.mode, RebreatherMode::Oc) {
+    let mut gas_volume_plan = if matches!(configuration.rebreather_setup.mode, RebreatherMode::Oc) {
         let bottom = configuration.planner_setup.bottom_rmv_liter_per_min;
         let deco = configuration.planner_setup.deco_rmv_liter_per_min;
         match (bottom, deco) {
@@ -380,6 +393,17 @@ fn calculate_plan_from_tissues(
     } else {
         None
     };
+
+    let turn_pressure_plan = calculate_oc_turn_pressure_plan(
+        configuration,
+        &profile_segments,
+        &planned_ascent.runtime_timeline,
+        gas_volume_plan.as_ref(),
+    );
+
+    if let Some(volume_plan) = gas_volume_plan.as_mut() {
+        attach_cylinder_accounting(configuration, volume_plan, turn_pressure_plan.as_ref());
+    }
 
     let bailout_plan = bailout::calculate_deepest_point_track_from_tissues(
         configuration,
@@ -486,6 +510,37 @@ fn calculate_plan_from_tissues(
         }
     }
 
+    if let Some(volume_plan) = &gas_volume_plan {
+        for total in &volume_plan.gas_totals {
+            let Some(cylinder) = &total.cylinder else {
+                continue;
+            };
+            let gas_name = configuration
+                .gas_rack
+                .iter()
+                .find(|gas| gas.id == total.gas_id)
+                .map_or(total.gas_id.as_str(), |gas| gas.name.as_str());
+            match (
+                cylinder.adequacy_status,
+                cylinder.ending_pressure_bar,
+                cylinder.reserve_pressure_bar,
+            ) {
+                (Some(GasAdequacyStatus::Insufficient), Some(end_bar), _) => {
+                    let display_end = if end_bar.abs() < 0.5 { 0.0 } else { end_bar };
+                    warnings.push(format!(
+                        "Gas '{gas_name}' exceeds configured cylinder capacity (projected end {display_end:.0} bar)."
+                    ));
+                }
+                (Some(GasAdequacyStatus::BelowReserve), Some(end_bar), Some(reserve_bar)) => {
+                    warnings.push(format!(
+                        "Gas '{gas_name}' projected ending pressure ({end_bar:.0} bar) is below the configured reserve ({reserve_bar:.0} bar)."
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+
     if no_decompression_limit_min == Some(ndl::MAX_DIRECT_ASCENT_NDL_MIN as f64) {
         warnings
             .push("No-decompression limit search reached the 720-minute search bound.".to_string());
@@ -502,6 +557,7 @@ fn calculate_plan_from_tissues(
         runtime_exposures,
         tissue_snapshots,
         gas_volume_plan,
+        turn_pressure_plan,
         bailout_plan,
         warnings,
     })
@@ -733,6 +789,30 @@ fn validate_planner_setup(configuration: &GlobalSettings) -> Result<(), PlanErro
         }
     }
 
+    let turn_pressure = &configuration.planner_setup.turn_pressure;
+    if !turn_pressure.reserve_floor_bar.is_finite() || turn_pressure.reserve_floor_bar < 0.0 {
+        return Err("Reserve floor pressure must be zero or greater.".into());
+    }
+
+    if !is_positive_finite(turn_pressure.min_gas_rmv_multiplier) {
+        return Err("Minimum Gas RMV multiplier must be greater than zero.".into());
+    }
+
+    if !turn_pressure.min_gas_problem_solving_min.is_finite()
+        || turn_pressure.min_gas_problem_solving_min < 0.0
+    {
+        return Err("Minimum Gas problem-solving time must be zero or greater.".into());
+    }
+
+    let contingencies = &configuration.planner_setup.contingencies;
+    if !is_positive_finite(contingencies.extra_time_min) {
+        return Err("Contingency extra time must be greater than zero.".into());
+    }
+
+    if !is_positive_finite(contingencies.extra_depth_meter) {
+        return Err("Contingency extra depth must be greater than zero.".into());
+    }
+
     Ok(())
 }
 
@@ -877,6 +957,26 @@ fn validate_gas_rack(configuration: &GlobalSettings) -> Result<(), PlanError> {
                 gas.name
             )
             .into());
+        }
+
+        if let Some(tank_volume_liter) = gas.tank_volume_liter {
+            if !is_positive_finite(tank_volume_liter) {
+                return Err(format!(
+                    "Gas '{}' tank volume must be greater than zero when configured.",
+                    gas.name
+                )
+                .into());
+            }
+        }
+
+        if let Some(start_pressure_bar) = gas.start_pressure_bar {
+            if !is_positive_finite(start_pressure_bar) {
+                return Err(format!(
+                    "Gas '{}' starting pressure must be greater than zero when configured.",
+                    gas.name
+                )
+                .into());
+            }
         }
     }
 
@@ -2397,5 +2497,129 @@ mod tests {
             .expect_err("Dive 2 without SI should fail")
             .to_string()
             .contains("surface interval greater than 0"));
+    }
+
+    #[test]
+    fn validates_turn_pressure_contingency_and_cylinder_bounds() {
+        let mut bad_floor = default_request();
+        bad_floor
+            .configuration
+            .planner_setup
+            .turn_pressure
+            .reserve_floor_bar = -1.0;
+        expect_plan_error(bad_floor, "Reserve floor pressure must be zero or greater.");
+
+        let mut bad_mult = default_request();
+        bad_mult
+            .configuration
+            .planner_setup
+            .turn_pressure
+            .min_gas_rmv_multiplier = 0.0;
+        expect_plan_error(
+            bad_mult,
+            "Minimum Gas RMV multiplier must be greater than zero.",
+        );
+
+        let mut bad_solve = default_request();
+        bad_solve
+            .configuration
+            .planner_setup
+            .turn_pressure
+            .min_gas_problem_solving_min = -0.5;
+        expect_plan_error(
+            bad_solve,
+            "Minimum Gas problem-solving time must be zero or greater.",
+        );
+
+        let mut bad_extra_time = default_request();
+        bad_extra_time
+            .configuration
+            .planner_setup
+            .contingencies
+            .extra_time_min = 0.0;
+        expect_plan_error(
+            bad_extra_time,
+            "Contingency extra time must be greater than zero.",
+        );
+
+        let mut bad_extra_depth = default_request();
+        bad_extra_depth
+            .configuration
+            .planner_setup
+            .contingencies
+            .extra_depth_meter = f64::NAN;
+        expect_plan_error(
+            bad_extra_depth,
+            "Contingency extra depth must be greater than zero.",
+        );
+
+        let mut bad_tank_vol = default_request();
+        bad_tank_vol.configuration.gas_rack[0].tank_volume_liter = Some(0.0);
+        expect_plan_error(
+            bad_tank_vol,
+            "Gas 'Air' tank volume must be greater than zero when configured.",
+        );
+
+        let mut bad_start_p = default_request();
+        bad_start_p.configuration.gas_rack[0].start_pressure_bar = Some(-200.0);
+        expect_plan_error(
+            bad_start_p,
+            "Gas 'Air' starting pressure must be greater than zero when configured.",
+        );
+    }
+
+    #[test]
+    fn emits_cylinder_adequacy_warnings_for_below_reserve_and_insufficient_gas() {
+        // Small 10L @ 200 bar on 30m / 20 min air dive: consumes ~1800 L = 180 bar -> end ~20 bar (BelowReserve)
+        let mut below_reserve_req = default_request();
+        below_reserve_req.configuration.gas_rack[0].tank_volume_liter = Some(10.0);
+        below_reserve_req.configuration.gas_rack[0].start_pressure_bar = Some(200.0);
+        let below_result = calculate_plan(below_reserve_req).expect("below reserve plan");
+        let below_cyl = below_result
+            .gas_volume_plan
+            .as_ref()
+            .expect("gas volume plan")
+            .gas_totals[0]
+            .cylinder
+            .as_ref()
+            .expect("cylinder accounting");
+        assert_eq!(
+            below_cyl.adequacy_status,
+            Some(GasAdequacyStatus::BelowReserve)
+        );
+        assert!(
+            below_result
+                .warnings
+                .iter()
+                .any(|w| w.contains("below the configured reserve")),
+            "expected below-reserve warning, got: {:?}",
+            below_result.warnings
+        );
+
+        // Tiny 5L @ 200 bar on 30m / 20 min air dive: consumes > 1000 L -> Insufficient
+        let mut insufficient_req = default_request();
+        insufficient_req.configuration.gas_rack[0].tank_volume_liter = Some(5.0);
+        insufficient_req.configuration.gas_rack[0].start_pressure_bar = Some(200.0);
+        let insuff_result = calculate_plan(insufficient_req).expect("insufficient plan");
+        let insuff_cyl = insuff_result
+            .gas_volume_plan
+            .as_ref()
+            .expect("gas volume plan")
+            .gas_totals[0]
+            .cylinder
+            .as_ref()
+            .expect("cylinder accounting");
+        assert_eq!(
+            insuff_cyl.adequacy_status,
+            Some(GasAdequacyStatus::Insufficient)
+        );
+        assert!(
+            insuff_result
+                .warnings
+                .iter()
+                .any(|w| w.contains("exceeds configured cylinder capacity")),
+            "expected insufficient-capacity warning, got: {:?}",
+            insuff_result.warnings
+        );
     }
 }
